@@ -22,7 +22,7 @@ import {
   GrokProvider,
   ObsidianNoteRepository,
 } from './core/adapters';
-import { resolveModel } from './core/domain/constants/model-configs';
+import { migrateSavedModels, resolveModel } from './core/domain/constants/model-configs';
 import { CultivatorView, VIEW_TYPE_CULTIVATOR } from './views/cultivator-view';
 import { AssessmentModal } from './views/assessment-modal';
 import { CultivatorSettingTab } from './views/settings/settings-tab';
@@ -114,6 +114,7 @@ export default class EvergreenNoteCultivatorPlugin extends Plugin {
 
   async loadSettings(): Promise<void> {
     const loaded = await this.loadData();
+    if (migrateSavedModels(loaded?.ai)) await this.saveData(loaded);
 
     // Deep merge settings
     this.settings = {
@@ -131,6 +132,7 @@ export default class EvergreenNoteCultivatorPlugin extends Plugin {
     if (loaded) {
       // Merge AI settings
       if (loaded.ai) {
+        this.settings.ai.grokReasoningEffort = loaded.ai.grokReasoningEffort;
         if (loaded.ai.provider) this.settings.ai.provider = loaded.ai.provider;
         if (loaded.ai.apiKeys) {
           this.settings.ai.apiKeys = { ...this.settings.ai.apiKeys, ...loaded.ai.apiKeys };
@@ -175,8 +177,9 @@ export default class EvergreenNoteCultivatorPlugin extends Plugin {
     // Preserve assessmentHistory when saving settings
     const existing = (await this.loadData()) ?? {};
     const dataToSave = {
+      ...existing,
       ...this.settings,
-      assessmentHistory: existing.assessmentHistory,
+      ai: { ...existing.ai, ...this.settings.ai, grokReasoningEffort: this.settings.ai.grokReasoningEffort },
     };
     await this.saveData(dataToSave);
     this.updateAIService();
@@ -206,7 +209,7 @@ export default class EvergreenNoteCultivatorPlugin extends Plugin {
 
       // Set model
       const model = resolveModel(type, this.settings.ai.models[type]);
-      provider.setModel(model);
+      provider.setModel(model, type === 'grok' ? this.settings.ai.grokReasoningEffort : undefined);
 
       this.aiService?.registerProvider(type, provider);
     });
@@ -229,7 +232,7 @@ export default class EvergreenNoteCultivatorPlugin extends Plugin {
         provider.setApiKey(this.settings.ai.apiKeys[type] ?? '');
 
         const model = resolveModel(type, this.settings.ai.models[type]);
-        provider.setModel(model);
+        provider.setModel(model, type === 'grok' ? this.settings.ai.grokReasoningEffort : undefined);
       }
     });
   }

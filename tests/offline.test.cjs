@@ -48,16 +48,55 @@ test('saved model and cleared keys reach the registered provider', async () => {
   plugin.loadData = async () => ({
     ai: { provider: 'openai', apiKeys: { openai: 'fixture' }, models: { openai: 'gpt-5.5' } },
   });
+  let saved;
+  plugin.saveData = async data => { saved = structuredClone(data); };
   await plugin.loadSettings();
+  assert.equal(saved.ai.models.openai, 'gpt-6.3-astra');
   plugin.initializeAIService();
   const provider = plugin.getCurrentProvider();
   assert.equal((await provider.simpleGenerate('hello')).content, 'ok');
-  assert.equal(JSON.parse(requests[0].body).model, 'gpt-5.5');
+  assert.equal(JSON.parse(requests[0].body).model, 'gpt-6.3-astra');
   plugin.settings.ai.apiKeys.openai = '';
   plugin.settings.ai.models.openai = 'retired';
   plugin.updateAIService();
-  assert.equal(provider.modelId, load('src/core/domain/constants/model-configs.ts').AI_PROVIDERS.openai.defaultModel);
+  assert.equal(provider.modelId, 'retired');
   assert.equal(plugin.settings.ai.models.openai, 'retired');
   assert.equal((await provider.simpleGenerate('hello')).success, false);
   assert.equal(requests.length, 1);
+});
+
+test('Grok reasoning preference survives restart and incomplete output is never accepted', async () => {
+  const calls = [];
+  const { default: Plugin } = load('src/main.ts', {
+    Plugin: class {}, ItemView: class {}, Modal: class {}, PluginSettingTab: class {},
+    requestUrl: async req => {
+      calls.push(req);
+      return { json: {
+        choices: [{ finish_reason: 'length', message: { content: 'partial' } }],
+        usage: { prompt_tokens: 200000, completion_tokens: 3, completion_tokens_details: { reasoning_tokens: 7 } },
+      } };
+    },
+  });
+  let writes = 0;
+  let saved = {
+    ai: { provider: 'grok', apiKeys: { grok: 'fixture' },
+      models: { grok: 'grok-4-1-fast-non-reasoning', gemini: 'custom/id' } },
+    assessmentHistory: { note: [] },
+  };
+  for (let restart = 0; restart < 2; restart++) {
+    const plugin = new Plugin();
+    plugin.loadData = async () => structuredClone(saved);
+    plugin.saveData = async data => { saved = structuredClone(data); writes++; };
+    await plugin.loadSettings();
+    plugin.initializeAIService();
+    const result = await plugin.getCurrentProvider().simpleGenerate('hello');
+    assert.equal(result.success, false);
+    assert.equal(result.content, '');
+    assert.equal(result.usage.outputTokens, 10);
+    assert.equal(result.usage.cost, 0.50005);
+    assert.equal(JSON.parse(calls.at(-1).body).reasoning_effort, 'none');
+  }
+  assert.equal(writes, 1);
+  assert.deepEqual(saved.ai.models, { grok: 'grok-4.3', gemini: 'custom/id' });
+  assert.deepEqual(saved.assessmentHistory, { note: [] });
 });

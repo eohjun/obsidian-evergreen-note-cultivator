@@ -1,4 +1,4 @@
-import { AI_PROVIDERS, getModelConfig, isDeprecatedModel, type AIProviderType } from 'obsidian-llm-shared';
+import { AI_PROVIDERS, getModelConfig, migrateModelId, migrateModelSelection, type AIProviderType } from 'obsidian-llm-shared';
 
 /**
  * Model Configurations — re-exported from obsidian-llm-shared
@@ -27,9 +27,28 @@ export {
  */
 export const getModelConfigById = getModelConfig;
 
-// Resolve at use time so a fallback never overwrites the saved preference.
 export function resolveModel(provider: AIProviderType, saved?: string): string {
-  return saved && !isDeprecatedModel(saved) && getModelConfig(saved)?.provider === provider
-    ? saved
-    : AI_PROVIDERS[provider].defaultModel;
+  return saved ? migrateModelId(provider, saved) : AI_PROVIDERS[provider].defaultModel;
+}
+
+// Mutate only explicitly mapped IDs. Keep 'none' when reloading an already migrated selection.
+export function migrateSavedModels(ai?: {
+  models?: Partial<Record<AIProviderType, string>>;
+  grokReasoningEffort?: 'none';
+}): boolean {
+  if (!ai?.models) return false;
+  let changed = false;
+  for (const provider of Object.keys(AI_PROVIDERS) as AIProviderType[]) {
+    const saved = ai.models[provider];
+    if (!saved) continue;
+    const selection = migrateModelSelection(provider, saved);
+    if (selection.model === saved) continue;
+    ai.models[provider] = selection.model;
+    if (provider === 'grok') {
+      if (selection.reasoningEffort) ai.grokReasoningEffort = selection.reasoningEffort;
+      else delete ai.grokReasoningEffort;
+    }
+    changed = true;
+  }
+  return changed;
 }

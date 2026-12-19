@@ -11,6 +11,7 @@ import type { LLMProviderType } from './core/domain';
 export interface AISettings {
   provider: LLMProviderType;
   apiKeys: Partial<Record<LLMProviderType, string>>;
+  grokReasoningEffort?: 'none';
   models: Partial<Record<LLMProviderType, string>>;
   maxTokens: number;
   temperature: number;

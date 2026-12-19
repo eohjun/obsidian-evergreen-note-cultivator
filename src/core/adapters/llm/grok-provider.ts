@@ -1,9 +1,3 @@
-/**
- * Grok Provider — 공유 빌더/파서 사용
- *
- * 추가: Reasoning 모델 지원 (grok-4-1-fast)
- */
-
 import { BaseProvider } from './base-provider';
 import type { LLMProviderType } from '../../domain/interfaces/llm-provider.interface';
 import type { LLMMessage, LLMResponse, LLMGenerateOptions } from '../../domain/interfaces/llm-provider.interface';
@@ -32,7 +26,9 @@ export class GrokProvider extends BaseProvider {
     }
 
     try {
-      const body = buildGrokBody(messages, this.modelId, {
+      const model = this.modelId;
+      const body = buildGrokBody(messages, model, {
+        reasoningEffort: this.reasoningEffort,
         maxTokens: options?.maxTokens,
         temperature: options?.temperature,
       });
@@ -45,19 +41,7 @@ export class GrokProvider extends BaseProvider {
       });
 
       const result = parseGrokResponse(json);
-      if (!result.success) {
-        return { success: false, content: '', error: result.error };
-      }
-
-      return {
-        success: true,
-        content: result.text,
-        usage: {
-          inputTokens: result.usage.inputTokens,
-          outputTokens: result.usage.outputTokens,
-          totalTokens: result.usage.totalTokens,
-        },
-      };
+      return this.toResponse(result, model);
     } catch (error) {
       return this.handleError(error);
     }

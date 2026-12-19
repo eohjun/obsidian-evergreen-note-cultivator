@@ -1,9 +1,3 @@
-/**
- * OpenAI Provider — 공유 빌더/파서 사용
- *
- * 수정된 버그: temperature가 reasoning 모델에도 전송되던 문제 해결
- */
-
 import { BaseProvider } from './base-provider';
 import type { LLMProviderType } from '../../domain/interfaces/llm-provider.interface';
 import type { LLMMessage, LLMResponse, LLMGenerateOptions } from '../../domain/interfaces/llm-provider.interface';
@@ -32,7 +26,8 @@ export class OpenAIProvider extends BaseProvider {
     }
 
     try {
-      const body = buildOpenAIBody(messages, this.modelId, {
+      const model = this.modelId;
+      const body = buildOpenAIBody(messages, model, {
         maxTokens: options?.maxTokens,
         temperature: options?.temperature,
       });
@@ -45,19 +40,7 @@ export class OpenAIProvider extends BaseProvider {
       });
 
       const result = parseOpenAIResponse(json);
-      if (!result.success) {
-        return { success: false, content: '', error: result.error };
-      }
-
-      return {
-        success: true,
-        content: result.text,
-        usage: {
-          inputTokens: result.usage.inputTokens,
-          outputTokens: result.usage.outputTokens,
-          totalTokens: result.usage.totalTokens,
-        },
-      };
+      return this.toResponse(result, model);
     } catch (error) {
       return this.handleError(error);
     }

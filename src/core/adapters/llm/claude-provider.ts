@@ -1,10 +1,3 @@
-/**
- * Claude Provider — 공유 빌더/파서 사용
- *
- * 추가: Extended thinking 지원 (Opus 4.6, Sonnet 4.6)
- * 수정: Thinking 블록 필터링, thinking 시 temperature 자동 차단
- */
-
 import { BaseProvider } from './base-provider';
 import type { LLMProviderType } from '../../domain/interfaces/llm-provider.interface';
 import type { LLMMessage, LLMResponse, LLMGenerateOptions } from '../../domain/interfaces/llm-provider.interface';
@@ -33,7 +26,8 @@ export class ClaudeProvider extends BaseProvider {
     }
 
     try {
-      const body = buildAnthropicBody(messages, this.modelId, {
+      const model = this.modelId;
+      const body = buildAnthropicBody(messages, model, {
         maxTokens: options?.maxTokens,
         temperature: options?.temperature,
       });
@@ -46,19 +40,7 @@ export class ClaudeProvider extends BaseProvider {
       });
 
       const result = parseAnthropicResponse(json);
-      if (!result.success) {
-        return { success: false, content: '', error: result.error };
-      }
-
-      return {
-        success: true,
-        content: result.text,
-        usage: {
-          inputTokens: result.usage.inputTokens,
-          outputTokens: result.usage.outputTokens,
-          totalTokens: result.usage.totalTokens,
-        },
-      };
+      return this.toResponse(result, model);
     } catch (error) {
       return this.handleError(error);
     }

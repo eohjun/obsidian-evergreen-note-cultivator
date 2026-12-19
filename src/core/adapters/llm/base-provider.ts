@@ -5,6 +5,7 @@
  * Evergreen Note Cultivator - Socratic Challenger 패턴 재사용
  */
 
+import { calculateCost, getModelConfig, type LLMCompletionResponse } from 'obsidian-llm-shared';
 import { requestUrl, RequestUrlParam } from 'obsidian';
 import type {
   ILLMProvider,
@@ -17,6 +18,7 @@ import { AI_PROVIDERS } from '../../domain/constants/model-configs';
 
 export abstract class BaseProvider implements ILLMProvider {
   protected apiKey: string = '';
+  protected reasoningEffort?: 'none';
   protected model: string = '';
 
   abstract readonly providerType: LLMProviderType;
@@ -34,7 +36,8 @@ export abstract class BaseProvider implements ILLMProvider {
     this.apiKey = apiKey;
   }
 
-  setModel(modelId: string): void {
+  setModel(modelId: string, reasoningEffort?: 'none'): void {
+    this.reasoningEffort = reasoningEffort;
     this.model = modelId;
   }
 
@@ -78,9 +81,6 @@ export abstract class BaseProvider implements ILLMProvider {
    * Normalize various error types to standard format
    */
   private normalizeError(error: unknown): { message: string; code: string } {
-    // Log full error for debugging
-    console.error('[Evergreen Cultivator] API Error:', error);
-
     if (error instanceof Error) {
       if (error.message.includes('429') || error.message.includes('rate')) {
         return { message: '요청 한도를 초과했습니다. 잠시 후 다시 시도해주세요.', code: 'RATE_LIMIT' };
@@ -94,6 +94,21 @@ export abstract class BaseProvider implements ILLMProvider {
       return { message: error.message, code: 'UNKNOWN' };
     }
     return { message: '알 수 없는 오류가 발생했습니다.', code: 'UNKNOWN' };
+  }
+
+  protected toResponse(result: LLMCompletionResponse, model: string): LLMResponse {
+    const { inputTokens, outputTokens } = result.usage;
+    const priced = getModelConfig(model)?.provider === this.providerType;
+    return {
+      success: result.success,
+      content: result.text,
+      ...(result.success ? {} : { error: result.error }),
+      usage: {
+        ...result.usage,
+        ...(priced && (inputTokens || outputTokens)
+          ? { cost: calculateCost(model, inputTokens, outputTokens) } : {}),
+      },
+    };
   }
 
   abstract generate(messages: LLMMessage[], options?: LLMGenerateOptions): Promise<LLMResponse>;
