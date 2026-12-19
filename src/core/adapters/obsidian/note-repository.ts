@@ -55,8 +55,7 @@ export class ObsidianNoteRepository implements INoteRepository {
    * 모든 마크다운 노트 목록 조회
    */
   async getAllNotes(): Promise<NoteSummary[]> {
-    const files = this.app.vault.getMarkdownFiles();
-    return Promise.all(files.map(file => this.fileToNoteSummary(file)));
+    return this.searchNotes({});
   }
 
   /**
@@ -89,10 +88,11 @@ export class ObsidianNoteRepository implements INoteRepository {
       });
     }
 
+    const backlinks = this.countBacklinks();
     // 백링크 존재 필터
     if (options.hasBacklinks !== undefined) {
       files = files.filter(f => {
-        const backlinkCount = this.countBacklinks(f.path);
+        const backlinkCount = backlinks.get(f.path) ?? 0;
         const hasBacklinks = backlinkCount > 0;
         return options.hasBacklinks === hasBacklinks;
       });
@@ -109,7 +109,7 @@ export class ObsidianNoteRepository implements INoteRepository {
       files = files.slice(0, options.limit);
     }
 
-    return Promise.all(files.map(file => this.fileToNoteSummary(file)));
+    return files.map(file => this.fileToNoteSummary(file, backlinks.get(file.path) ?? 0));
   }
 
   /**
@@ -279,13 +279,12 @@ export class ObsidianNoteRepository implements INoteRepository {
   /**
    * TFile을 NoteSummary로 변환
    */
-  private async fileToNoteSummary(file: TFile): Promise<NoteSummary> {
+  private fileToNoteSummary(file: TFile, backlinkCount: number): NoteSummary {
     const cache = this.app.metadataCache.getFileCache(file);
     const tags = this.extractTags(cache);
     const maturityLevel = this.extractMaturityLevel(cache);
 
     const outlinks = cache?.links?.length ?? 0;
-    const backlinkCount = this.countBacklinks(file.path);
 
     return {
       id: file.path,
@@ -298,20 +297,15 @@ export class ObsidianNoteRepository implements INoteRepository {
     };
   }
 
-  /**
-   * 파일의 백링크 수 계산
-   */
-  private countBacklinks(filePath: string): number {
-    const resolvedLinks = this.app.metadataCache.resolvedLinks;
-    let count = 0;
-
-    for (const links of Object.values(resolvedLinks)) {
-      if (links[filePath] !== undefined) {
-        count++;
+  // Count referring files, not repeated links within one file.
+  private countBacklinks(): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const links of Object.values(this.app.metadataCache.resolvedLinks)) {
+      for (const path of Object.keys(links)) {
+        counts.set(path, (counts.get(path) ?? 0) + 1);
       }
     }
-
-    return count;
+    return counts;
   }
 
   /**

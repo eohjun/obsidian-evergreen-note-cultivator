@@ -8,7 +8,7 @@
 import { BaseProvider } from './base-provider';
 import type { LLMProviderType } from '../../domain/interfaces/llm-provider.interface';
 import type { LLMMessage, LLMResponse, LLMGenerateOptions } from '../../domain/interfaces/llm-provider.interface';
-import { buildAnthropicBody, parseAnthropicResponse } from 'obsidian-llm-shared';
+import { buildAnthropicBody, getAnthropicHeaders, parseAnthropicResponse } from 'obsidian-llm-shared';
 
 export class ClaudeProvider extends BaseProvider {
   readonly providerType: LLMProviderType = 'claude';
@@ -19,10 +19,7 @@ export class ClaudeProvider extends BaseProvider {
       const json = await this.makeRequest<Record<string, unknown>>({
         url: `${this.config.endpoint}/models`,
         method: 'GET',
-        headers: {
-          'x-api-key': apiKey,
-          'anthropic-version': '2023-06-01',
-        },
+        headers: getAnthropicHeaders(apiKey),
       });
       return Array.isArray((json as { data?: unknown }).data);
     } catch {
@@ -44,11 +41,7 @@ export class ClaudeProvider extends BaseProvider {
       const json = await this.makeRequest<Record<string, unknown>>({
         url: `${this.config.endpoint}/messages`,
         method: 'POST',
-        headers: {
-          'x-api-key': this.apiKey,
-          'anthropic-version': '2023-06-01',
-          'Content-Type': 'application/json',
-        },
+        headers: getAnthropicHeaders(this.apiKey),
         body: JSON.stringify(body),
       });
 

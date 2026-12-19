@@ -7,7 +7,7 @@
 import { BaseProvider } from './base-provider';
 import type { LLMProviderType } from '../../domain/interfaces/llm-provider.interface';
 import type { LLMMessage, LLMResponse, LLMGenerateOptions } from '../../domain/interfaces/llm-provider.interface';
-import { buildGrokBody, parseGrokResponse } from 'obsidian-llm-shared';
+import { buildGrokBody, getGrokHeaders, parseGrokResponse } from 'obsidian-llm-shared';
 
 export class GrokProvider extends BaseProvider {
   readonly providerType: LLMProviderType = 'grok';
@@ -18,7 +18,7 @@ export class GrokProvider extends BaseProvider {
       const json = await this.makeRequest<Record<string, unknown>>({
         url: `${this.config.endpoint}/models`,
         method: 'GET',
-        headers: { Authorization: `Bearer ${apiKey}` },
+        headers: getGrokHeaders(apiKey),
       });
       return Array.isArray((json as { data?: unknown }).data);
     } catch {
@@ -40,7 +40,7 @@ export class GrokProvider extends BaseProvider {
       const json = await this.makeRequest<Record<string, unknown>>({
         url: `${this.config.endpoint}/chat/completions`,
         method: 'POST',
-        headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
+        headers: getGrokHeaders(this.apiKey),
         body: JSON.stringify(body),
       });
 

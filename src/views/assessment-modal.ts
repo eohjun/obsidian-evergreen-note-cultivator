@@ -174,7 +174,8 @@ export class AssessmentModal extends Modal {
       // Get connection suggestions if enabled
       if (this.plugin.settings.assessment.enableConnectionSuggestions && this.assessment.assessment) {
         const noteRepository = this.plugin.getNoteRepository();
-        const allSummaries = await noteRepository.getAllNotes();
+        // Allow one extra candidate for the active note excluded below.
+        const allSummaries = await noteRepository.searchNotes({ limit: 21 });
         const candidateNotes: NoteSummary[] = allSummaries
           .filter(n => n.path !== this.file.path)
           .slice(0, 20);

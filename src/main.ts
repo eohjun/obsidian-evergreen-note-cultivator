@@ -22,14 +22,14 @@ import {
   GrokProvider,
   ObsidianNoteRepository,
 } from './core/adapters';
-import { AI_PROVIDERS } from './core/domain';
+import { resolveModel } from './core/domain/constants/model-configs';
 import { CultivatorView, VIEW_TYPE_CULTIVATOR } from './views/cultivator-view';
 import { AssessmentModal } from './views/assessment-modal';
 import { CultivatorSettingTab } from './views/settings/settings-tab';
 import { DEFAULT_SETTINGS, type PluginSettings } from './types';
 
 export default class EvergreenNoteCultivatorPlugin extends Plugin {
-  settings!: PluginSettings;
+  declare settings: PluginSettings;
   private aiService: AIService | null = null;
   private noteRepository!: ObsidianNoteRepository;
   private historyService!: AssessmentHistoryService;
@@ -205,7 +205,7 @@ export default class EvergreenNoteCultivatorPlugin extends Plugin {
       }
 
       // Set model
-      const model = this.settings.ai.models[type] ?? AI_PROVIDERS[type].defaultModel;
+      const model = resolveModel(type, this.settings.ai.models[type]);
       provider.setModel(model);
 
       this.aiService?.registerProvider(type, provider);
@@ -226,12 +226,9 @@ export default class EvergreenNoteCultivatorPlugin extends Plugin {
     (['claude', 'openai', 'gemini', 'grok'] as LLMProviderType[]).forEach((type) => {
       const provider = service.getProvider(type);
       if (provider) {
-        const apiKey = this.settings.ai.apiKeys[type];
-        if (apiKey) {
-          provider.setApiKey(apiKey);
-        }
+        provider.setApiKey(this.settings.ai.apiKeys[type] ?? '');
 
-        const model = this.settings.ai.models[type] ?? AI_PROVIDERS[type].defaultModel;
+        const model = resolveModel(type, this.settings.ai.models[type]);
         provider.setModel(model);
       }
     });

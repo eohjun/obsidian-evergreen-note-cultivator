@@ -60,7 +60,7 @@ export class AIService {
    * 현재 모델 가져오기
    */
   getCurrentModel(): string | undefined {
-    return this.settings.models[this.settings.provider];
+    return this.getCurrentProvider()?.modelId;
   }
 
   /**

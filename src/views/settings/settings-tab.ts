@@ -3,6 +3,7 @@
  */
 
 import { App, PluginSettingTab, Setting, DropdownComponent, Notice } from 'obsidian';
+import { resolveModel } from '../../core/domain/constants/model-configs';
 import type EvergreenNoteCultivatorPlugin from '../../main';
 import type { LLMProviderType } from '../../core/domain';
 import { AI_PROVIDERS, getModelsByProvider } from '../../core/domain';
@@ -108,8 +109,7 @@ export class CultivatorSettingTab extends PluginSettingTab {
         this.modelDropdown = dropdown;
         this.populateModelDropdown(dropdown, currentProvider);
         dropdown.setValue(
-          this.plugin.settings.ai.models[currentProvider] ??
-            AI_PROVIDERS[currentProvider].defaultModel
+          resolveModel(currentProvider, this.plugin.settings.ai.models[currentProvider])
         );
         dropdown.onChange(async (value) => {
           this.plugin.settings.ai.models[currentProvider] = value;
@@ -119,8 +119,8 @@ export class CultivatorSettingTab extends PluginSettingTab {
 
     // Budget Limit
     new Setting(containerEl)
-      .setName('Budget Limit (USD)')
-      .setDesc('Set monthly API usage budget limit (optional)')
+      .setName('Monthly budget (USD)')
+      .setDesc('Optional reference only. This plugin does not track spending or stop requests.')
       .addText((text) => {
         text
           .setPlaceholder('e.g., 10.00')
@@ -299,8 +299,7 @@ export class CultivatorSettingTab extends PluginSettingTab {
 
     // Set default value
     this.modelDropdown.setValue(
-      this.plugin.settings.ai.models[provider] ??
-        AI_PROVIDERS[provider].defaultModel
+      resolveModel(provider, this.plugin.settings.ai.models[provider])
     );
   }
 }
