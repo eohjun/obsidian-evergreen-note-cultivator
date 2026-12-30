@@ -5,7 +5,7 @@
  * Evaluates note quality and manages maturity levels based on Zettelkasten principles.
  */
 
-import { Plugin, Notice, TFile, WorkspaceLeaf } from 'obsidian';
+import { Plugin, Notice, TFile, type ObsidianProtocolData } from 'obsidian';
 import type { ILLMProvider, LLMProviderType } from './core/domain';
 import {
   AIService,
@@ -28,13 +28,33 @@ import { AssessmentModal } from './views/assessment-modal';
 import { CultivatorSettingTab } from './views/settings/settings-tab';
 import { DEFAULT_SETTINGS, type PluginSettings } from './types';
 
+const dashboardReasons = new Map([
+  ['isolated', 'Isolated note'], ['noIn', 'No incoming links'],
+  ['created', 'Check creation date'], ['status', 'Missing status'],
+  ['tags', 'Missing tags'], ['hierarchy', 'Check tag hierarchy'],
+  ['planned', 'Planned note'], ['ambiguous', 'Ambiguous link'],
+  ['schema', 'Check properties'],
+]);
+
 export default class EvergreenNoteCultivatorPlugin extends Plugin {
   declare settings: PluginSettings;
   private aiService: AIService | null = null;
   private noteRepository!: ObsidianNoteRepository;
   private historyService!: AssessmentHistoryService;
 
+  private readonly assessing = new Set<string>();
+  private openingView?: Promise<CultivatorView | null>;
+  private stopped = false;
+
   async onload(): Promise<void> {
+    // Register before the first await, but wait for both the plugin and workspace.
+    let ready!: () => void;
+    const layout = new Promise<void>(resolve => { ready = resolve; });
+    this.registerObsidianProtocolHandler('evergreen-assess', async params => {
+      await layout;
+      if (!this.stopped) await this.assessFromDashboard(params);
+    });
+
     await this.loadSettings();
 
     // Initialize repository
@@ -97,18 +117,17 @@ export default class EvergreenNoteCultivatorPlugin extends Plugin {
     // Add settings tab
     this.addSettingTab(new CultivatorSettingTab(this.app, this));
 
-    // Auto-open sidebar if configured
-    if (this.settings.display.autoOpenSidebar) {
-      this.app.workspace.onLayoutReady(() => {
-        this.activateView();
-      });
-    }
+    this.app.workspace.onLayoutReady(() => {
+      ready();
+      if (!this.stopped && this.settings.display.autoOpenSidebar) void this.activateView();
+    });
 
     console.log('Evergreen Note Cultivator: Plugin loaded');
   }
 
   async onunload(): Promise<void> {
     console.log('Evergreen Note Cultivator: Plugin unloaded');
+    this.stopped = true;
     this.aiService = null;
   }
 
@@ -253,24 +272,66 @@ export default class EvergreenNoteCultivatorPlugin extends Plugin {
     return this.historyService;
   }
 
-  async activateView(): Promise<void> {
-    const { workspace } = this.app;
-
-    let leaf: WorkspaceLeaf | null = null;
-    const leaves = workspace.getLeavesOfType(VIEW_TYPE_CULTIVATOR);
-
-    if (leaves.length > 0) {
-      leaf = leaves[0];
-    } else {
-      leaf = workspace.getRightLeaf(false);
-      if (leaf) {
-        await leaf.setViewState({ type: VIEW_TYPE_CULTIVATOR, active: true });
+  private async assessFromDashboard(params: ObsidianProtocolData): Promise<void> {
+    const { vault, workspace } = this.app;
+    const path = params.note;
+    // Obsidian desktop consumes the vault field during routing.
+    if (vault.getName() !== 'secondbrain' || (params.vault !== undefined && params.vault !== vault.getName())) {
+      new Notice('대시보드 진단은 secondbrain에서만 사용할 수 있습니다.');
+      return;
+    }
+    if ('path' in params || !path?.startsWith('04_Zettelkasten/') || /[\\:\x00-\x1f]/.test(path)
+        || path.split('/').some(part => !part || part === '.' || part === '..')) {
+      new Notice('볼트 안의 04_Zettelkasten 상대 경로를 확인하세요.');
+      return;
+    }
+    if (!path.endsWith('.md')) {
+      new Notice('마크다운(.md) 노트만 진단할 수 있습니다.');
+      return;
+    }
+    const file = vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile) || file.extension !== 'md' || file.path !== path) {
+      new Notice('지정한 노트를 찾을 수 없습니다. 대시보드에서 다시 확인하세요.');
+      return;
+    }
+    if (this.assessing.has(path)) return;
+    this.assessing.add(path);
+    try {
+      await workspace.getLeaf().openFile(file);
+      if (this.stopped) return;
+      const view = await this.activateView();
+      if (this.stopped) return;
+      if (!view || workspace.getActiveFile() !== file || file.path !== path || vault.getAbstractFileByPath(path) !== file) {
+        new Notice('노트 또는 진단 패널이 바뀌었습니다. 대시보드에서 다시 선택하세요.');
+        return;
       }
+      const reasons = (params.reasons ?? '').split(',').map(code => dashboardReasons.get(code)).filter(Boolean);
+      await view.assessFromDashboard(file, reasons.join(' · '));
+    } catch {
+      new Notice('노트 또는 진단 패널을 열 수 없습니다. 다시 시도하세요.');
+    } finally {
+      this.assessing.delete(path);
     }
+  }
 
-    if (leaf) {
-      workspace.revealLeaf(leaf);
+  async activateView(): Promise<CultivatorView | null> {
+    if (this.openingView) return this.openingView;
+    try {
+      this.openingView = this.revealView();
+      return await this.openingView;
+    } finally {
+      this.openingView = undefined;
     }
+  }
+
+  private async revealView(): Promise<CultivatorView | null> {
+    const { workspace } = this.app;
+    const existing = workspace.getLeavesOfType(VIEW_TYPE_CULTIVATOR)[0];
+    const leaf = existing ?? workspace.getRightLeaf(false);
+    if (!leaf) return null;
+    if (!existing) await leaf.setViewState({ type: VIEW_TYPE_CULTIVATOR, active: true });
+    await workspace.revealLeaf(leaf);
+    return leaf.view instanceof CultivatorView ? leaf.view : null;
   }
 
   private async assessCurrentNote(): Promise<void> {

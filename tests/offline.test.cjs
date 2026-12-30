@@ -151,3 +151,123 @@ test('save uses the assessed file, preserves surrounding edits and literal feedb
   await view.saveAssessmentToNote();
   assert.equal(text, saved);
 });
+
+const dashboardURI = 'obsidian://evergreen-assess?vault=secondbrain&note=04_Zettelkasten%2F%ED%95%9C%20%EA%B8%80%20%26%2B%25.md&reasons=created%2Cstatus%2Ctags%2Cisolated';
+
+function dashboardFixture() {
+  const notices = [], opened = [], requests = [];
+  class TFile {
+    path = '04_Zettelkasten/한 글 &+%.md';
+    extension = 'md';
+    basename = '한 글 &+%';
+  }
+  const { default: Plugin } = load('src/main.ts', {
+    ...stubs, TFile, Notice: class { constructor(message) { notices.push(message); } },
+  });
+  const plugin = new Plugin();
+  const file = new TFile();
+  let active, ready, create, handler;
+  const leaf = { async setViewState() {
+    const view = leaf.view = create(leaf);
+    view.app = plugin.app;
+    view.currentFile = active;
+    view.renderNoteInfo = async () => {};
+    view.renderDynamicContent = () => {};
+  } };
+  plugin.app = {
+    workspace: {
+      onLayoutReady: fn => { ready = fn; },
+      getLeaf: () => ({ openFile: async f => { opened.push(f); active = f; } }),
+      getLeavesOfType: () => leaf.view ? [leaf] : [],
+      getRightLeaf: () => leaf,
+      getActiveFile: () => active,
+      revealLeaf: async l => { assert.equal(l, leaf); },
+    },
+    vault: {
+      getName: () => 'secondbrain',
+      getAbstractFileByPath: p => p === file.path ? file : null,
+      cachedRead: async () => 'Synthetic body. '.repeat(6),
+    },
+    metadataCache: { getFileCache: () => ({ frontmatter: { tags: 'test' } }), resolvedLinks: {} },
+  };
+  plugin.registerObsidianProtocolHandler = (action, fn) => {
+    assert.equal(action, new URL(dashboardURI).host);
+    handler = fn;
+  };
+  plugin.registerView = (_, factory) => { create = factory; };
+  plugin.addCommand = plugin.addRibbonIcon = plugin.addSettingTab = () => {};
+  plugin.loadData = async () => null;
+  plugin.saveData = async () => {};
+  const provider = { simpleGenerate: async () => {
+    const pending = Promise.withResolvers();
+    requests.push(pending);
+    return pending.promise;
+  } };
+  plugin.getAIService = () => ({ getCurrentProvider: () => provider, isAvailable: () => true });
+  const loading = plugin.onload();
+  const params = Object.fromEntries(new URL(dashboardURI).searchParams);
+  return { file, leaf, plugin, load: loading, ready: () => ready(), notices, opened, requests,
+    send: changes => handler({ ...params, ...changes }) };
+}
+
+const response = { success: true, content: JSON.stringify({
+  dimensions: Object.fromEntries(['atomicity', 'connectivity', 'clarity', 'evidence', 'originality']
+    .map(key => [key, { score: 78, feedback: 'Example' }])),
+}) };
+
+test('cold URI waits for layout, opens the sidebar once and ignores unknown reason codes', async () => {
+  const { send, load, ready, leaf, file, opened, requests, plugin } = dashboardFixture();
+  const first = send(), duplicate = send();
+  await load;
+  assert.equal(opened.length, 0);
+  ready();
+  await new Promise(setImmediate);
+  assert.deepEqual(opened, [file]);
+  assert.equal(leaf.view.reasons, 'Check creation date · Missing status · Missing tags · Isolated note');
+  await send();
+  assert.equal(requests.length, 1);
+  requests[0].resolve(response);
+  await Promise.all([first, duplicate]);
+  assert.equal(leaf.view.lastAssessment.assessment.notePath, file.path);
+  assert.equal(plugin.getHistoryService().getLatestRecord(file.path).totalScore, 78);
+  const next = send({ vault: undefined, reasons: 'unknown,noIn,constructor' });
+  await new Promise(setImmediate);
+  assert.equal(leaf.view.reasons, 'No incoming links');
+  requests[1].resolve({ success: false, error: 'failed', content: '' });
+  await next;
+  assert.match(leaf.view.failure, /request failed/);
+  assert.equal(leaf.view.running, false);
+  assert.equal(leaf.view.lastAssessment, null);
+});
+
+test('invalid targets never open a file or start an assessment', async () => {
+  const { send, load, ready, opened, notices, requests, plugin } = dashboardFixture();
+  await load;
+  ready();
+  for (const bad of [{ vault: 'investment' }, { path: 'x' }, { note: '/a.md' },
+    { note: '04_Zettelkasten/../b.md' }, { note: '04_Zettelkasten/a.pdf' },
+    { note: '04_Zettelkasten/missing.md' }, { note: '00_Inbox/a.md' }, { note: '' }]) {
+    await send(bad);
+  }
+  plugin.app.vault.getName = () => 'basement';
+  await send({ vault: undefined });
+  assert.equal(notices.length, 9);
+  assert.equal(opened.length, 0);
+  assert.equal(requests.length, 0);
+});
+
+test('changing notes discards a delayed result even after returning to the original', async () => {
+  const { send, load, ready, requests, leaf, plugin, file } = dashboardFixture();
+  await load;
+  ready();
+  const pending = send();
+  await new Promise(setImmediate);
+  const other = { path: '04_Zettelkasten/Other.md', extension: 'md' };
+  await leaf.view.onFileOpen(other);
+  await leaf.view.onFileOpen(file);
+  requests[0].resolve(response);
+  await pending;
+  assert.equal(leaf.view.lastAssessment, null);
+  assert.equal(leaf.view.reasons, '');
+  for (const f of [file, other]) assert.equal(plugin.getHistoryService().getLatestRecord(f.path), null);
+});

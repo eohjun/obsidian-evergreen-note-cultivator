@@ -26,6 +26,11 @@ export class CultivatorView extends ItemView {
   private lastDelta: ScoreDelta | null = null;
   private dynamicContentEl: HTMLElement | null = null;
   private isLoadedFromNote: boolean = false;
+  private selection = 0;
+  private reasons = '';
+  private running = false;
+  private failure = '';
+  private assessButton?: HTMLButtonElement;
 
   constructor(leaf: WorkspaceLeaf, plugin: EvergreenNoteCultivatorPlugin) {
     super(leaf);
@@ -75,6 +80,7 @@ export class CultivatorView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    this.selection++;
     this.currentFile = null;
     this.lastAssessment = null;
     this.lastDelta = null;
@@ -83,7 +89,13 @@ export class CultivatorView extends ItemView {
   }
 
   private async onFileOpen(file: TFile | null): Promise<void> {
+    if (file && file === this.currentFile) return;
+    this.selection++;
     this.currentFile = file;
+    this.running = false;
+    this.failure = '';
+    this.reasons = '';
+    this.dynamicContentEl = null;
     this.lastAssessment = null;
     this.lastDelta = null;
     this.isLoadedFromNote = false;
@@ -98,10 +110,7 @@ export class CultivatorView extends ItemView {
       return;
     }
 
-    // Try to load existing assessment from note
-    await this.loadAssessmentFromNote(file);
-
-    await this.renderNoteInfo(file);
+    await this.renderNoteInfo(file, true);
   }
 
   private renderEmptyState(): void {
@@ -122,7 +131,8 @@ export class CultivatorView extends ItemView {
     emptyEl.createEl('p', { text: 'Only available for markdown notes' });
   }
 
-  private async renderNoteInfo(file: TFile): Promise<void> {
+  private async renderNoteInfo(file: TFile, loadSaved = false): Promise<void> {
+    const selection = this.selection;
     const container = this.containerEl.children[1] as HTMLElement;
     container.empty();
 
@@ -157,17 +167,12 @@ export class CultivatorView extends ItemView {
       text: file.basename
     });
 
+    if (this.reasons) {
+      container.createEl('p', { cls: 'cultivator-tip', text: 'Dashboard · ' + this.reasons });
+    }
+
     // Stats section
     const statsEl = container.createDiv({ cls: 'cultivator-stats' });
-
-    const content = await this.app.vault.cachedRead(file);
-    const wordCount = content.split(/\s+/).filter(w => w.length > 0).length;
-    const linkCount = cache?.links?.length ?? 0;
-    const tagCount = this.countTags(cache);
-
-    this.renderStat(statsEl, '📝', 'Words', wordCount.toString());
-    this.renderStat(statsEl, '🔗', 'Links', linkCount.toString());
-    this.renderStat(statsEl, '🏷️', 'Tags', tagCount.toString());
 
     // Actions section
     const actionsEl = container.createDiv({ cls: 'cultivator-actions' });
@@ -176,16 +181,53 @@ export class CultivatorView extends ItemView {
       cls: 'cultivator-btn cultivator-btn-primary',
       text: '🔍 Assess Quality'
     });
-    assessBtn.addEventListener('click', () => this.runAssessment());
+    this.assessButton = assessBtn;
+    assessBtn.addEventListener('click', () => {
+      if (this.assessButton === assessBtn && this.currentFile === file) void this.runAssessment();
+    });
 
     // === DYNAMIC SECTION (changes during loading/results) ===
     this.dynamicContentEl = container.createDiv({ cls: 'cultivator-dynamic-content' });
     this.renderDynamicContent();
+
+    let content: string;
+    try {
+      content = await this.app.vault.cachedRead(file);
+    } catch {
+      return;
+    }
+    if (file !== this.currentFile) return;
+    const wordCount = content.split(/\s+/).filter(w => w.length > 0).length;
+    const linkCount = cache?.links?.length ?? 0;
+    const tagCount = this.countTags(cache);
+
+    this.renderStat(statsEl, '📝', 'Words', wordCount.toString());
+    this.renderStat(statsEl, '🔗', 'Links', linkCount.toString());
+    this.renderStat(statsEl, '🏷️', 'Tags', tagCount.toString());
+
+    if (loadSaved && selection === this.selection) {
+      const block = content.match(ASSESSMENT_CALLOUT_BLOCK_REGEX)?.[1];
+      if (block) {
+        this.lastAssessment = this.parseAssessmentCallout(block);
+        this.isLoadedFromNote = !!this.lastAssessment;
+        this.renderDynamicContent();
+      }
+    }
   }
 
   private renderDynamicContent(): void {
     if (!this.dynamicContentEl) return;
     this.dynamicContentEl.empty();
+
+    if (this.assessButton) {
+      this.assessButton.disabled = this.running;
+      this.assessButton.textContent = this.failure ? 'Retry' : '🔍 Assess Quality';
+    }
+    if (this.running) return this.renderLoadingInDynamicArea();
+    if (this.failure) {
+      this.dynamicContentEl.createEl('p', { cls: 'cultivator-tip', text: this.failure });
+      return;
+    }
 
     // Assessment results (if available)
     if (this.lastAssessment?.assessment) {
@@ -204,7 +246,10 @@ export class CultivatorView extends ItemView {
         cls: 'cultivator-btn cultivator-btn-save',
         text: '📝 Save to Note'
       });
-      saveBtn.addEventListener('click', () => this.saveAssessmentToNote());
+      const result = this.lastAssessment;
+      saveBtn.addEventListener('click', () => {
+        if (result === this.lastAssessment) void this.saveAssessmentToNote();
+      });
     } else {
       // Default hint
       const guideEl = this.dynamicContentEl.createDiv({ cls: 'cultivator-guide' });
@@ -263,6 +308,7 @@ export class CultivatorView extends ItemView {
     const cache = this.app.metadataCache.getFileCache(file);
     const maturityValue = cache?.frontmatter?.[this.plugin.settings.frontmatterKey];
 
+    const tags = cache?.frontmatter?.tags;
     return {
       id: file.path,
       path: file.path,
@@ -270,7 +316,7 @@ export class CultivatorView extends ItemView {
       content,
       metadata: {
         title: file.basename,
-        tags: cache?.frontmatter?.tags ?? [],
+        tags: Array.isArray(tags) ? tags : typeof tags === 'string' ? [tags] : [],
         growthStage: maturityValue,
       },
     };
@@ -294,61 +340,75 @@ export class CultivatorView extends ItemView {
     return backlinks;
   }
 
+  async assessFromDashboard(file: TFile, reasons: string): Promise<void> {
+    if (this.currentFile !== file) await this.onFileOpen(file);
+    if (this.currentFile !== file || this.running) return;
+    this.reasons = reasons;
+    void this.renderNoteInfo(file);
+    await this.runAssessment();
+  }
+
   private async runAssessment(): Promise<void> {
-    if (!this.currentFile) {
-      new Notice('Please open a note first.');
-      return;
-    }
-
-    const aiService = this.plugin.getAIService();
-    if (!aiService?.isAvailable()) {
-      new Notice('Please complete AI settings first.');
-      return;
-    }
-
-    const provider = aiService.getCurrentProvider();
-    if (!provider) {
-      new Notice('AI provider not found.');
-      return;
-    }
-
-    // Show loading state ONLY in dynamic area (keeps header/stats visible)
-    this.renderLoadingInDynamicArea();
+    const file = this.currentFile;
+    if (!file || this.running) return;
+    const path = file.path;
+    const selection = ++this.selection;
+    const current = () => selection === this.selection && file.path === path
+      && this.app.vault.getAbstractFileByPath(path) === file;
+    this.running = true;
+    this.failure = '';
+    this.lastAssessment = null;
+    this.lastDelta = null;
+    this.isLoadedFromNote = false;
+    this.renderDynamicContent();
 
     try {
-      const noteData = await this.buildNoteData(this.currentFile);
-      const existingLinks = this.getExistingLinks(this.currentFile);
-      const backlinks = this.getBacklinks(this.currentFile);
-
-      const useCase = new AssessNoteQualityUseCase(provider);
-
-      const result = await useCase.execute({
-        note: noteData,
-        existingLinks,
-        backlinks,
-      });
-
-      if (result.assessment) {
-        this.lastAssessment = result;
-
-        // Build AssessmentRecord and save to history
-        if (this.plugin.settings.history.enabled) {
-          const record = this.buildAssessmentRecord(result.assessment);
-          const historyService = this.plugin.getHistoryService();
-          this.lastDelta = historyService.calculateDelta(this.currentFile.path, record);
-          await historyService.addRecord(record);
-        }
-
-        this.renderDynamicContent();
-        new Notice('✅ Assessment complete!');
-      } else {
-        this.renderDynamicContent();
-        new Notice(`❌ Assessment failed: ${result.error ?? 'Unknown error'}`);
+      const ai = this.plugin.getAIService();
+      const provider = ai?.getCurrentProvider();
+      if (!provider || !ai?.isAvailable()) {
+        this.failure = 'Set an API key in Evergreen Note Cultivator settings.';
+        return;
       }
-    } catch (error) {
-      this.renderDynamicContent();
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      new Notice(`❌ Error: ${message}`);
+      const note = await this.buildNoteData(file);
+      if (!current()) return;
+      const result = await new AssessNoteQualityUseCase(provider).execute({
+        note, existingLinks: this.getExistingLinks(file), backlinks: this.getBacklinks(file),
+      });
+      if (!current()) return;
+      if (!result.assessment) {
+        // Provider errors can contain request details. Display only known causes.
+        const error = result.error ?? '';
+        if (note.content.trim().length < 50) this.failure = 'Note too short. Use at least 50 characters.';
+        else if (/429|rate limit|요청 한도/i.test(error)) this.failure = 'Rate limit reached. Try again later.';
+        else if (/401|403|API 키/.test(error)) this.failure = 'Check your API key and permissions.';
+        else if (/timeout|timed out|시간이 초과/i.test(error)) this.failure = 'AI request timed out.';
+        else if (result.rawResponse) this.failure = 'Invalid AI response. Check the model.';
+        else this.failure = 'AI request failed. Check the key, model and connection.';
+        return;
+      }
+
+      this.lastAssessment = result;
+      if (this.plugin.settings.history.enabled) {
+        const record = this.buildAssessmentRecord(result.assessment);
+        const history = this.plugin.getHistoryService();
+        this.lastDelta = history.calculateDelta(path, record);
+        await history.addRecord(record);
+      }
+      if (current()) new Notice('✅ Assessment complete!');
+    } catch {
+      if (current()) {
+        if (this.lastAssessment) new Notice('진단을 마쳤지만 평가 이력을 저장하지 못했습니다.');
+        else this.failure = 'Assessment failed. Check the note and AI settings.';
+      }
+    } finally {
+      if (selection === this.selection) {
+        this.running = false;
+        if (!current()) {
+          this.lastAssessment = null;
+          this.failure = 'Note changed. Reopen the note.';
+        }
+        this.renderDynamicContent();
+      }
     }
   }
 
@@ -405,7 +465,9 @@ export class CultivatorView extends ItemView {
           cls: 'cultivator-btn-update',
           text: 'Update'
         });
-        updateBtn.addEventListener('click', () => this.updateMaturityToRecommended(recommendedMaturity));
+        updateBtn.addEventListener('click', () => {
+          if (result === this.lastAssessment) void this.updateMaturityToRecommended(recommendedMaturity);
+        });
       } else {
         recEl.createEl('span', {
           cls: 'cultivator-recommendation-match',
@@ -438,7 +500,7 @@ export class CultivatorView extends ItemView {
       if (result.success) {
         new Notice(`✅ Maturity updated to ${targetMaturity.icon} ${targetMaturity.displayName}.`);
         // Re-render the entire view to reflect the change
-        await this.renderNoteInfo(this.currentFile);
+        if (this.currentFile) await this.renderNoteInfo(this.currentFile);
       } else {
         new Notice(`❌ Update failed: ${result.error ?? 'Unknown error'}`);
       }
@@ -634,7 +696,7 @@ export class CultivatorView extends ItemView {
       const { vault } = this.app;
       const file = this.currentFile;
       const result = this.lastAssessment;
-      const path = result.assessment!.notePath;
+      const path = this.lastAssessment.assessment.notePath;
       let updated = false;
       await vault.process(file, content => {
         if (file.path !== path || vault.getAbstractFileByPath(path) !== file) throw new Error('Note changed');
@@ -649,26 +711,6 @@ export class CultivatorView extends ItemView {
       new Notice(updated ? '✅ Assessment results updated.' : '✅ Assessment results saved to note.');
     } catch {
       new Notice('평가 결과를 저장하지 못했습니다. 노트와 Obsidian 버전을 확인하세요.');
-    }
-  }
-
-  private async loadAssessmentFromNote(file: TFile): Promise<void> {
-    try {
-      const content = await this.app.vault.cachedRead(file);
-
-      // Check if assessment callout exists
-      const match = content.match(ASSESSMENT_CALLOUT_BLOCK_REGEX);
-      if (!match) return;
-
-      const calloutBlock = match[1];
-      const parsed = this.parseAssessmentCallout(calloutBlock);
-
-      if (parsed) {
-        this.lastAssessment = parsed;
-        this.isLoadedFromNote = true;
-      }
-    } catch (error) {
-      console.error('Failed to load assessment from note:', error);
     }
   }
 
