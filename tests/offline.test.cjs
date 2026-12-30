@@ -100,3 +100,54 @@ test('Grok reasoning preference survives restart and incomplete output is never 
   assert.deepEqual(saved.ai.models, { grok: 'grok-4.3', gemini: 'custom/id' });
   assert.deepEqual(saved.assessmentHistory, { note: [] });
 });
+
+const stubs = {
+  ItemView: class {}, Modal: class {}, Notice: class {}, Plugin: class {}, PluginSettingTab: class {},
+};
+
+test('connection inserts into the latest section or creates it, and rechecks duplicates', async () => {
+  const { AssessmentModal } = load('src/views/assessment-modal.ts', stubs);
+  const file = { path: 'A.md' };
+  let text = 'New edit';
+  const modal = new AssessmentModal({}, {}, file);
+  modal.app = { vault: {
+    getAbstractFileByPath: () => file,
+    process: async (target, edit) => { assert.equal(target, file); text = edit(text); },
+  } };
+  const add = () => modal.insertConnectionLink('B', 'type', 'why');
+  const line = '- [[B]] • type — why\n';
+  assert.deepEqual(await add(), { success: true, alreadyLinked: false });
+  assert.equal(text, 'New edit\n\n### 🔗 연결된 노트\n' + line);
+  assert.equal((await add()).alreadyLinked, true);
+  assert.equal(text.split(line).length, 2);
+  for (const section of ['### Connected Notes', '### 연결된 생각', '### 🔗 연결된 노트']) {
+    text = section + '\n- previous\n## Next\nkeep';
+    await add();
+    assert.equal(text, section + '\n- previous\n' + line + '## Next\nkeep');
+    text = section;
+    await add();
+    assert.equal(text, section + '\n' + line);
+  }
+});
+
+test('save uses the assessed file, preserves surrounding edits and literal feedback, and reloads scores', async () => {
+  const { CultivatorView } = load('src/views/cultivator-view.ts', stubs);
+  const view = new CultivatorView({}, {});
+  const file = { path: 'A.md' };
+  view.currentFile = file;
+  let text = 'New edit\n> [!assessment]- Previous\n> old\n## Next\nkeep';
+  const vault = {
+    getAbstractFileByPath: () => file,
+    process: async (target, edit) => { assert.equal(target, file); text = edit(text); },
+  };
+  view.app = { vault };
+  view.lastAssessment = view.parseAssessmentCallout('> | 원자성 | 78pts | $& $1 |');
+  await view.saveAssessmentToNote();
+  assert.match(text, /^New edit\n> \[!assessment\]- 📊/);
+  assert.ok(text.endsWith('> | 원자성 | 78pts | $& $1 |\n## Next\nkeep'));
+  const saved = text;
+  vault.getAbstractFileByPath = () => ({ path: file.path });
+  view.generateAssessmentCallout = () => 'replaced';
+  await view.saveAssessmentToNote();
+  assert.equal(text, saved);
+});

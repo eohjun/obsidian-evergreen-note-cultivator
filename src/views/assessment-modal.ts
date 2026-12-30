@@ -554,61 +554,31 @@ export class AssessmentModal extends Modal {
     reason: string,
   ): Promise<{ success: boolean; alreadyLinked: boolean }> {
     try {
-      const content = await this.app.vault.read(this.file);
+      const { vault } = this.app;
+      const file = this.file;
+      const path = file.path;
+      let alreadyLinked = false;
+      await vault.process(file, content => {
+        if (file.path !== path || vault.getAbstractFileByPath(path) !== file) throw new Error('Note changed');
+        alreadyLinked = content.includes(`[[${targetNote}]]`);
+        if (alreadyLinked) return content;
 
-      // Duplicate check
-      if (content.includes(`[[${targetNote}]]`)) {
-        return { success: true, alreadyLinked: true };
-      }
-
-      const linkLine = `- [[${targetNote}]] • ${relationshipType} — ${reason}`;
-
-      // Find "연결된 노트" or "Connected Notes" section
-      const connSectionMatch = content.match(/^###\s*(?:🔗\s*)?(?:연결된 노트|연결된 생각|Connected Notes)\s*$/m);
-
-      let newContent: string;
-      if (connSectionMatch && connSectionMatch.index !== undefined) {
-        const insertPos = this.findSectionEnd(content, connSectionMatch.index);
-        newContent = content.slice(0, insertPos) + linkLine + '\n' + content.slice(insertPos);
-      } else {
-        // Append to end of note
-        newContent = content.replace(/\s+$/, '') + '\n\n' + linkLine + '\n';
-      }
-
-      await this.app.vault.modify(this.file, newContent);
-      return { success: true, alreadyLinked: false };
-    } catch (error) {
-      console.error('Failed to insert connection link:', error);
+        const linkLine = `- [[${targetNote}]] • ${relationshipType} — ${reason}`;
+        const section = /^###[ \t]*(?:🔗[ \t]*)?(?:연결된 노트|연결된 생각|Connected Notes)[ \t]*$/m.exec(content);
+        const eol = content.includes('\r\n') ? '\r\n' : '\n';
+        if (!section) {
+          return content.replace(/(?:\r?\n)+$/, '') + eol + eol + '### 🔗 연결된 노트' + eol + linkLine + eol;
+        }
+        const start = section.index + section[0].length;
+        const next = content.slice(start).search(/^#{1,3}\s/m);
+        const end = next < 0 ? content.length : start + next;
+        const before = content.slice(0, end);
+        return before + (before.endsWith('\n') ? '' : eol) + linkLine + eol + content.slice(end);
+      });
+      return { success: true, alreadyLinked };
+    } catch {
       return { success: false, alreadyLinked: false };
     }
-  }
-
-  private findSectionEnd(content: string, sectionStart: number): number {
-    const lines = content.split('\n');
-    let charCount = 0;
-    let sectionLineIdx = -1;
-
-    // Find the line index of the section header
-    for (let i = 0; i < lines.length; i++) {
-      if (charCount <= sectionStart && sectionStart < charCount + lines[i].length + 1) {
-        sectionLineIdx = i;
-        break;
-      }
-      charCount += lines[i].length + 1; // +1 for newline
-    }
-
-    if (sectionLineIdx === -1) return content.length;
-
-    // Find end: next heading or end of content
-    let endCharCount = charCount + lines[sectionLineIdx].length + 1;
-    for (let i = sectionLineIdx + 1; i < lines.length; i++) {
-      if (lines[i].match(/^#{1,3}\s/)) {
-        return endCharCount;
-      }
-      endCharCount += lines[i].length + 1;
-    }
-
-    return content.length;
   }
 
   private renderGrowthTab(container: HTMLElement): void {

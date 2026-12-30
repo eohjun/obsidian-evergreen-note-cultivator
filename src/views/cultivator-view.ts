@@ -13,8 +13,11 @@ export const VIEW_TYPE_CULTIVATOR = 'evergreen-cultivator-view';
 
 // Callout identifier for saved assessments
 const ASSESSMENT_CALLOUT_TYPE = 'assessment';
-const ASSESSMENT_CALLOUT_REGEX = /^>\s*\[!assessment\][+-]?\s*.*/m;
-const ASSESSMENT_CALLOUT_BLOCK_REGEX = /(^>\s*\[!assessment\][+-]?\s*.*\n(?:>.*\n?)*)/m;
+const ASSESSMENT_CALLOUT_BLOCK_REGEX = /(^>[ \t]*\[!assessment\][+-]?.*(?:\r?\n>.*)*)/m;
+const dimensionNames = new Map([
+  ['원자성', 'Atomicity'], ['연결성', 'Connectivity'], ['명확성', 'Clarity'],
+  ['근거', 'Evidence'], ['독창성', 'Originality'],
+]);
 
 export class CultivatorView extends ItemView {
   private plugin: EvergreenNoteCultivatorPlugin;
@@ -610,15 +613,8 @@ export class CultivatorView extends ItemView {
     const qualityScore = this.lastAssessment.assessment.qualityScore;
     const dimensions = qualityScore.getAllDimensions();
 
-    const dimensionMap: Record<string, string> = {
-      'Atomicity': 'Atomicity',
-      'Connectivity': 'Connectivity',
-      'Clarity': 'Clarity',
-      'Evidence': 'Evidence',
-      'Originality': 'Originality',
-    };
-
-    const dim = dimensions.find(d => d.displayName === dimensionName);
+    const name = dimensionNames.get(dimensionName) ?? dimensionName;
+    const dim = dimensions.find(d => d.displayName === name);
     return dim?.score ?? 0;
   }
 
@@ -635,25 +631,24 @@ export class CultivatorView extends ItemView {
         return;
       }
 
-      let content = await this.app.vault.read(this.currentFile);
-
-      // Check if assessment callout already exists
-      if (ASSESSMENT_CALLOUT_BLOCK_REGEX.test(content)) {
-        // Replace existing callout
-        content = content.replace(ASSESSMENT_CALLOUT_BLOCK_REGEX, callout);
-        new Notice('✅ Assessment results updated.');
-      } else {
-        // Append to end of note
-        content = content.replace(/\s+$/, '') + '\n\n' + callout + '\n';
-        new Notice('✅ Assessment results saved to note.');
-      }
-
-      await this.app.vault.modify(this.currentFile, content);
-      this.isLoadedFromNote = true;
-
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      new Notice(`❌ Save failed: ${message}`);
+      const { vault } = this.app;
+      const file = this.currentFile;
+      const result = this.lastAssessment;
+      const path = result.assessment!.notePath;
+      let updated = false;
+      await vault.process(file, content => {
+        if (file.path !== path || vault.getAbstractFileByPath(path) !== file) throw new Error('Note changed');
+        const eol = content.includes('\r\n') ? '\r\n' : '\n';
+        const block = callout.split('\n').join(eol);
+        updated = ASSESSMENT_CALLOUT_BLOCK_REGEX.test(content);
+        return updated
+          ? content.replace(ASSESSMENT_CALLOUT_BLOCK_REGEX, () => block)
+          : content.replace(/(?:\r?\n)+$/, '') + eol + eol + block + eol;
+      });
+      if (this.lastAssessment === result) this.isLoadedFromNote = true;
+      new Notice(updated ? '✅ Assessment results updated.' : '✅ Assessment results saved to note.');
+    } catch {
+      new Notice('평가 결과를 저장하지 못했습니다. 노트와 Obsidian 버전을 확인하세요.');
     }
   }
 
@@ -709,7 +704,7 @@ export class CultivatorView extends ItemView {
           const score = scoreMatch ? parseInt(scoreMatch[1]) : 0;
           const feedback = cells[2].replace(/\\\|/g, '|');
 
-          dimensionScores[dimension] = { score, feedback };
+          dimensionScores[dimensionNames.get(dimension) ?? dimension] = { score, feedback };
 
           const priority: 'high' | 'medium' | 'low' =
             score >= 80 ? 'low' : score >= 60 ? 'medium' : 'high';
